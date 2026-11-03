@@ -59,11 +59,15 @@ function parseUsage(text) {
 }
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+// 숨김 데스크톱 실행기: 읽기용 Chrome·agy 를 사용자 화면에 보이지 않는 별도 데스크톱에서 실행한다 (없으면 기존 방식으로 대체)
+const HL = path.join(__dirname, 'bin', 'hidelaunch.exe');
+const hasHL = fs.existsSync(HL);
 // 읽기용 Chrome 창을 작업표시줄에 보이지 않게 숨긴다 (창은 숨겨져도 페이지는 정상 동작).
 // 숨김 도우미(PowerShell)를 앱과 함께 한 번만 띄워 두고, 새 Chrome 의 PID 를 파일로 알려 준다.
 const HIDE_PS = "Add-Type 'using System; using System.Runtime.InteropServices; public class HW { delegate bool EP(IntPtr h, IntPtr l); [DllImport(\"user32.dll\")] static extern bool EnumWindows(EP e, IntPtr l); [DllImport(\"user32.dll\")] static extern bool IsWindowVisible(IntPtr h); [DllImport(\"user32.dll\")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport(\"user32.dll\")] static extern bool ShowWindow(IntPtr h, int c); public static void HideAll(uint pid) { EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) ShowWindow(h, 0); return true; }, IntPtr.Zero); } }'; $f = '__FILE__'; while (Get-Process -Id __PARENT__ -ErrorAction SilentlyContinue) { try { $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); foreach ($l in [IO.File]::ReadAllLines($f)) { $x = $l.Split(' '); if ($x.Count -eq 2 -and ($now - [int64]$x[1]) -lt 60000) { [HW]::HideAll([uint32]$x[0]) } } } catch {}; Start-Sleep -Milliseconds 30 }";
 let hideFile = '', hider = null;
 function startHider() {
+  if (hasHL) return;
   try {
     hideFile = path.join(app.getPath('userData'), 'hide.pids'); fs.writeFileSync(hideFile, '');
     const script = HIDE_PS.split('__FILE__').join(hideFile.replace(/'/g, "''")).split('__PARENT__').join(String(process.pid));
@@ -72,6 +76,7 @@ function startHider() {
   } catch {}
 }
 function hideWindowsOf(pid) {
+  if (hasHL) return;
   if (!hider) startHider();
   try { fs.appendFileSync(hideFile, pid + ' ' + Date.now() + '\n'); } catch {}
 }// 읽기용 Chrome 이 쌓는 캐시·임시 데이터를 지워 로그인 폴더가 커지지 않게 한다 (쿠키·로그인은 유지)
@@ -100,7 +105,7 @@ function parseAgy(out) {
 }
 const applyAgy = (acc, g) => Object.assign(acc, { h5: g.h5 || { pct: 0, reset: '', na: true }, wk: g.wk || { pct: 0, reset: '', na: true }, status: 'ok', msg: '', updated: Date.now() });
 async function readAgy(acc) {
-  const out = await new Promise(res => execFile(fs.existsSync(AGY) ? AGY : 'agy', ['-p', '/usage', '--print-timeout', '25s'], { timeout: 45000, windowsHide: true }, (e, o) => res(o || '')));
+  const out = await new Promise(res => hasHL ? execFile(HL, [fs.existsSync(AGY) ? AGY : 'agy', '-p', '/usage', '--print-timeout', '25s'], { timeout: 45000, windowsHide: true }, (e, o) => res(o || '')) : execFile(fs.existsSync(AGY) ? AGY : 'agy', ['-p', '/usage', '--print-timeout', '25s'], { timeout: 45000, windowsHide: true }, (e, o) => res(o || '')));
   const groups = parseAgy(out);
   const keyOf = (g) => Object.keys(groups).find(k => k.toLowerCase() === String(g || '').toLowerCase());
   const mine = keyOf(acc.group || 'Gemini Models');
@@ -123,7 +128,8 @@ async function readAgy(acc) {
   if (!exe) { acc.status = 'error'; acc.msg = 'Chrome 또는 Edge 가 필요해요'; return; }
   // 실제 Chrome 창을 화면 밖에 잠깐 띄워 읽고 닫는다 (헤드리스는 봇 검사에 막힘)
   const port = 9300 + Math.floor(Math.random() * 600);
-  const p = spawn(exe, ['--user-data-dir=' + profileDir(acc.id), '--remote-debugging-port=' + port, '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', '--disk-cache-size=1', '--media-cache-size=1', '--disable-component-update', '--start-minimized', '--window-position=-32000,-32000', '--window-size=900,700', acc.url], { stdio: 'ignore' });
+  const cargs = ['--user-data-dir=' + profileDir(acc.id), '--remote-debugging-port=' + port, '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', '--disk-cache-size=1', '--media-cache-size=1', '--disable-component-update', '--start-minimized', '--window-position=-32000,-32000', '--window-size=900,700', acc.url];
+  const p = hasHL ? spawn(HL, [exe, '--disable-gpu', ...cargs], { stdio: 'ignore', windowsHide: true }) : spawn(exe, cargs, { stdio: 'ignore' });
   hideWindowsOf(p.pid);
   let usage = null, text = '', seen = false;
   for (let i = 0; i < 22 && !usage; i++) {

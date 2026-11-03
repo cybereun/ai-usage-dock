@@ -3,3 +3,4 @@ dist/
 data/
 *.zip
 *.exe
+!src/bin/hidelaunch.exe
