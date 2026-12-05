@@ -16,10 +16,14 @@ vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8'), ctx);
 vm.runInContext('load(); publish = () => {};', ctx);
 (async () => {
+  let workerPid;
   for (let run = 1; run <= 2; run++) {
     await ctx.refresh();
     const accounts = vm.runInContext('store.accounts', ctx);
-    console.log(JSON.stringify({ run, accounts: accounts.map(a => ({ id: a.id, service: a.service,
+    const currentWorker = vm.runInContext('agyWorker && agyWorker.process.pid', ctx);
+    if (workerPid) assert.equal(currentWorker, workerPid, 'Refresh must reuse the same quota worker');
+    workerPid = currentWorker;
+    console.log(JSON.stringify({ run, quotaWorkerPid: currentWorker, accounts: accounts.map(a => ({ id: a.id, service: a.service,
       group: a.group, models: a.models, status: a.status, msg: a.msg, loading: a.loading, h5: a.h5, wk: a.wk })) }));
     assert.equal(vm.runInContext('busy.size', ctx), 0);
     assert.ok(accounts.every(a => a.mode === 'manual' || a.status === 'ok'), 'All automatic readers must succeed');

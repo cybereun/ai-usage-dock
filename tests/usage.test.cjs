@@ -159,16 +159,37 @@ test('A stale browser from the previous version is recovered using only the affe
   assert.equal(recoveryProfile, path.join(__dirname, '../.test-data/profiles/stale'));
 });
 
-test('Concurrent Antigravity cards share one CLI quota request', async () => {
+function workerFixture(reply) {
+  const { EventEmitter } = require('node:events');
+  const stats = { starts: 0, commands: [] };
+  return { stats, dependencies: { child_process: { ...require('node:child_process'),
+    execFile() { throw new Error('Reload must use the persistent worker'); },
+    spawn(exe, args) {
+      stats.starts++; assert.equal(args[0], '--usage-server');
+      const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
+      stats.worker = p;
+      p.unref = () => {}; p.kill = () => { process.nextTick(() => p.emit('exit', 0)); };
+      p.stdin = { on() {}, write(line) {
+        const command = line.trim(); stats.commands.push(command);
+        const r = reply(command, stats.commands.length);
+        process.nextTick(() => p.stdout.emit('data', Buffer.from([r.code || 0, Buffer.from(r.out || '').toString('base64'), Buffer.from(r.err || '').toString('base64')].join('\t') + '\n')));
+      } };
+      return p;
+    }
+  } } };
+}
+
+test('Concurrent Antigravity cards reuse one background worker across refreshes', async () => {
   let calls = 0;
-  const c = load({}, { child_process: { ...require('node:child_process'), execFile(exe, args, options, callback) {
+  const fixture = workerFixture(command => {
     calls++;
-    assert.deepEqual(Array.from(args).slice(-2), ['usage', '--json']);
-    setImmediate(() => callback(null, JSON.stringify({ status: 'SUCCESS', command: { data: { groups: [
+    assert.equal(command, 'usage');
+    return {out: JSON.stringify({ status: 'SUCCESS', command: { data: { groups: [
       {name:'Gemini Models',buckets:[{window:'weekly',remaining_fraction:0.75}]},
       {name:'Claude and GPT models',buckets:[{window:'5h',remaining_fraction:0.5}]}
-    ] } } }), ''));
-  } } });
+    ] } } })};
+  });
+  const c = load({}, fixture.dependencies);
   vm.runInContext(`store.accounts = [
     {id:'a',service:'antigravity',mode:'cli',group:'Gemini Models'},
     {id:'b',service:'antigravity',mode:'cli',group:'Claude and GPT models'}
@@ -177,22 +198,37 @@ test('Concurrent Antigravity cards share one CLI quota request', async () => {
   assert.equal(calls, 1);
   assert.equal(vm.runInContext('store.accounts[0].wk.pct', c), 25);
   assert.equal(vm.runInContext('store.accounts[1].h5.pct', c), 50);
+  await c.refresh();
+  assert.equal(calls, 2);
+  assert.equal(fixture.stats.starts, 1, 'Reload must not launch another worker');
 });
 
 test('Older Antigravity CLI falls back only for an unsupported command', async () => {
   let calls = 0;
-  const c = load({}, { child_process: { ...require('node:child_process'), execFile(exe, args, options, callback) {
+  const fixture = workerFixture(command => {
     calls++;
-    if (calls === 1) setImmediate(() => callback(new Error('unsupported'), '', 'unknown command usage'));
+    if (calls === 1) return {code:1,err:'unknown command usage'};
     else {
-      assert.ok(args.includes('/usage'));
-      setImmediate(() => callback(null, 'Gemini Models\tWeekly Limit Remaining\t80%\t', ''));
+      assert.equal(command, 'legacy');
+      return {out:'Gemini Models\tWeekly Limit Remaining\t80%\t'};
     }
-  } } });
+  });
+  const c = load({}, fixture.dependencies);
   vm.runInContext(`store.accounts = [{id:'a',service:'antigravity',mode:'cli',group:'Gemini Models'}]; publish = () => {};`, c);
   await c.refresh();
   assert.equal(calls, 2);
   assert.equal(vm.runInContext('store.accounts[0].wk.pct', c), 20);
+});
+
+test('An exited quota worker is restarted on the next refresh', async () => {
+  const fixture = workerFixture(() => ({out:'Gemini Models\tWeekly Limit Remaining\t80%\t'}));
+  const c = load({}, fixture.dependencies);
+  vm.runInContext(`store.accounts = [{id:'a',service:'antigravity',mode:'cli',group:'Gemini Models'}]; publish = () => {};`, c);
+  await c.refresh();
+  fixture.stats.worker.emit('exit', 1);
+  await c.refresh();
+  assert.equal(fixture.stats.starts, 2);
+  assert.equal(vm.runInContext('store.accounts[0].status', c), 'ok');
 });
 
 test('Automatic reload never falls back to visible Chrome, CLI, or PowerShell when the hidden launcher is absent', async () => {
@@ -210,4 +246,19 @@ test('Automatic reload never falls back to visible Chrome, CLI, or PowerShell wh
   assert.equal(account.status, 'error');
   await assert.rejects(c.readAgy({ id: 'cli', mode: 'cli' }));
   assert.equal(launches, 0, 'No external process may start without desktop isolation');
+});
+
+test('Browser CDP accepts a keepalive ping before the usage response', async () => {
+  const { WebSocketServer } = require('ws');
+  const server = new WebSocketServer({port:0,host:'127.0.0.1'});
+  await new Promise(resolve => server.once('listening', resolve));
+  server.on('connection', socket => socket.on('message', () => {
+    socket.ping('keepalive');
+    socket.send(JSON.stringify({id:1,result:{result:{value:'정상 사용량'}}}));
+  }));
+  try {
+    const c = load();
+    const result = await c.cdp('ws://127.0.0.1:'+server.address().port+'/devtools/page/test','Runtime.evaluate',{});
+    assert.equal(result?.result?.value, '정상 사용량');
+  } finally { for(const socket of server.clients)socket.terminate(); await new Promise(resolve=>server.close(resolve)); }
 });

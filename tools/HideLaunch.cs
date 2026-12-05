@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.IO;
 
 // 프로그램을 "보이지 않는 별도 데스크톱"에서 실행하고, 끝날 때까지 기다린 뒤 종료 코드를 돌려준다.
 // 그 데스크톱의 창(콘솔·Chrome 등)은 사용자 화면과 작업표시줄에 나타나지 않는다.
@@ -53,6 +54,8 @@ static class HideLaunch
 
     static int Main()
     {
+        string[] args = Environment.GetCommandLineArgs();
+        if (args.Length == 3 && args[1] == "--usage-server") return UsageServer(args[2]);
         // 자기 자신(첫 토큰)을 뺀 나머지 명령줄을 그대로 사용
         string cl = Environment.CommandLine; int i = 0;
         if (cl.Length > 0 && cl[0] == '"') { i = cl.IndexOf('"', 1); i = i < 0 ? cl.Length : i + 1; }
@@ -65,7 +68,33 @@ static class HideLaunch
         return Run(rest, ref si);
     }
 
-    static int Run(string rest, ref STARTUPINFO si)
+    static int UsageServer(string exe)
+    {
+        string request;
+        while ((request = Console.ReadLine()) != null) {
+            if (request == "quit") break;
+            if (request != "usage" && request != "legacy") { Console.WriteLine("2\t\t"); Console.Out.Flush(); continue; }
+            string stdout = Path.GetTempFileName(), stderr = Path.GetTempFileName();
+            int code = 4; string output = "", error = "";
+            try {
+                using (var outFile = new FileStream(stdout, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
+                using (var errFile = new FileStream(stderr, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) {
+                    var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+                    si.hStdOutput = outFile.SafeFileHandle.DangerousGetHandle();
+                    si.hStdError = errFile.SafeFileHandle.DangerousGetHandle();
+                    string command = "\"" + exe + "\" " + (request == "usage" ? "usage --json" : "-p /usage --print-timeout 25s");
+                    code = Run(command, ref si, 45000);
+                }
+                output = File.ReadAllText(stdout, Encoding.UTF8); error = File.ReadAllText(stderr, Encoding.UTF8);
+            } catch (Exception e) { error = e.Message; }
+            finally { try { File.Delete(stdout); File.Delete(stderr); } catch {} }
+            Console.WriteLine(code + "\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(output)) + "\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(error)));
+            Console.Out.Flush();
+        }
+        return 0;
+    }
+
+    static int Run(string rest, ref STARTUPINFO si, uint timeout = 0xFFFFFFFF)
     {
         string name = "aiud-" + Guid.NewGuid().ToString("N").Substring(0, 8);
         IntPtr d = CreateDesktop(name, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
@@ -80,7 +109,7 @@ static class HideLaunch
         si.lpDesktop = "winsta0\\" + name;
         si.dwFlags = 0x101; // STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES
         si.wShowWindow = 0; // SW_HIDE
-        si.hStdInput = GetStdHandle(-10); si.hStdOutput = GetStdHandle(-11); si.hStdError = GetStdHandle(-12);
+        if (si.hStdOutput == IntPtr.Zero) { si.hStdInput = GetStdHandle(-10); si.hStdOutput = GetStdHandle(-11); si.hStdError = GetStdHandle(-12); }
         foreach (var h in new[] { si.hStdInput, si.hStdOutput, si.hStdError }) if (h != IntPtr.Zero && h != new IntPtr(-1)) SetHandleInformation(h, 1, 1);
 
         // 이 프로그램이 죽으면 자식도 같이 종료되도록 Job 에 넣는다
@@ -97,7 +126,7 @@ static class HideLaunch
         if (!CreateProcess(null, sb, IntPtr.Zero, IntPtr.Zero, true, 0x4 | 0x08000000, IntPtr.Zero, null, ref si, out pi)) return 4;
         if (!AssignProcessToJobObject(job, pi.hProcess)) { TerminateProcess(pi.hProcess, 7); return 7; }
         if (ResumeThread(pi.hThread) == 0xFFFFFFFF) return 8;
-        WaitForSingleObject(pi.hProcess, 0xFFFFFFFF);
+        if (WaitForSingleObject(pi.hProcess, timeout) != 0) return 124;
         uint code; GetExitCodeProcess(pi.hProcess, out code);
         return (int)code;
         } finally {

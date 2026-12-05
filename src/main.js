@@ -134,22 +134,56 @@ function syncAgyAccounts(acc, groups) {
   }
 }
 let agyPending = null;
+let agyWorker = null;
+function stopAgyWorker() {
+  const worker = agyWorker; agyWorker = null;
+  if (worker) { worker.fail(new Error('Antigravity 백그라운드 조회가 종료됐어요. 다시 읽어 주세요.')); worker.process.kill(); }
+}
+function runAgyCommand(command) {
+  if (!hasHL) return Promise.reject(new Error(HIDDEN_REQUIRED));
+  if (!agyWorker) {
+    const p = spawn(HL, ['--usage-server', fs.existsSync(AGY) ? AGY : 'agy'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const worker = { process: p, pending: null, buffer: '', fail(error) {
+      if (this.pending) { clearTimeout(this.pending.timer); this.pending.reject(error); this.pending = null; }
+    } };
+    agyWorker = worker;
+    p.stdout.on('data', data => {
+      worker.buffer += data.toString('utf8');
+      let end;
+      while ((end = worker.buffer.indexOf('\n')) >= 0) {
+        const line = worker.buffer.slice(0, end).replace(/\r$/, ''); worker.buffer = worker.buffer.slice(end + 1);
+        const pending = worker.pending; if (!pending) continue;
+        worker.pending = null; clearTimeout(pending.timer);
+        const fields = line.split('\t');
+        const output = Buffer.from(fields[1] || '', 'base64').toString('utf8');
+        const error = Buffer.from(fields[2] || '', 'base64').toString('utf8');
+        if (fields[0] === '0') pending.resolve(output);
+        else { const e = new Error('agy CLI 조회 실패'); e.unsupported = /unknown (?:command|flag)|unrecognized|not defined|flag provided but not defined/i.test(error || output); pending.reject(e); }
+      }
+    });
+    const failed = () => { worker.fail(new Error('Antigravity 백그라운드 조회를 실행하지 못했어요.')); if (agyWorker === worker) agyWorker = null; };
+    p.on('error', failed); p.on('exit', failed); p.stdin.on('error', failed);
+    p.stderr.on('data', () => {});
+    // 종료 시 파이프 EOF 로 작업자도 종료된다. 단발 검증 스크립트의 종료도 막지 않는다.
+    p.unref(); for (const pipe of [p.stdin, p.stdout, p.stderr]) if (pipe.unref) pipe.unref();
+  }
+  const worker = agyWorker;
+  if (worker.pending) return Promise.reject(new Error('Antigravity 사용량을 읽는 중이에요.'));
+  return new Promise((resolve, reject) => {
+    worker.pending = { resolve, reject, timer: setTimeout(() => { stopAgyWorker(); }, 55000) };
+    try { worker.process.stdin.write(command + '\n'); } catch (e) { worker.fail(e); stopAgyWorker(); }
+  });
+}
+app.on('before-quit', stopAgyWorker);
 async function readAgy(acc) {
   if (!hasHL) throw new Error(HIDDEN_REQUIRED);
   if (!agyPending) {
-    const exe = fs.existsSync(AGY) ? AGY : 'agy';
-    const run = args => new Promise((resolve, reject) => {
-      execFile(HL, [exe, ...args], { timeout: 45000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (e, stdout, stderr) => {
-        if (e) { e.unsupported = /unknown (?:command|flag)|unrecognized|not defined|flag provided but not defined/i.test(stderr || stdout || ''); reject(e); }
-        else resolve(stdout || '');
-      });
-    });
     agyPending = (async () => {
       let out;
-      try { out = await run(['usage', '--json']); }
+      try { out = await runAgyCommand('usage'); }
       catch (e) {
         if (!e.unsupported) throw new Error('agy CLI 사용량 조회에 실패했어요 (설치·로그인 또는 연결 확인)');
-        out = await run(['-p', '/usage', '--print-timeout', '25s']);
+        out = await runAgyCommand('legacy');
       }
       const groups = parseAgy(out);
       if (!Object.keys(groups).length) throw new Error('Antigravity 사용량 형식을 읽지 못했어요. agy 업데이트·로그인을 확인해 주세요.');
@@ -178,7 +212,7 @@ async function readAccount(acc, recovered = false) {
   if (!exe) { acc.status = 'error'; acc.msg = 'Chrome 또는 Edge 가 필요해요'; return; }
   // 실제 Chrome 창을 화면 밖에 잠깐 띄워 읽고 닫는다 (헤드리스는 봇 검사에 막힘)
   const port = await freePort();
-  const cargs = ['--user-data-dir=' + profileDir(acc.id), '--remote-debugging-port=' + port, '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', '--disk-cache-size=1', '--media-cache-size=1', '--disable-component-update', '--start-minimized', '--window-position=-32000,-32000', '--window-size=900,700', acc.url];
+  const cargs = ['--user-data-dir=' + profileDir(acc.id), '--remote-debugging-port=' + port, '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', '--disk-cache-size=1', '--media-cache-size=1', '--disable-component-update', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--window-size=900,700', acc.url];
   const p = spawn(HL, [exe, '--disable-gpu', ...cargs], { stdio: 'ignore', windowsHide: true });
   let launchError = false, exited = false;
   p.on('error', () => { launchError = true; });
@@ -261,7 +295,7 @@ async function openLogin(id) {
   }, 3000);
 }
 // ---- 최소 CDP(WebSocket) 클라이언트: 로그인 창 내용을 읽기 위함 ----
-const http = require('http'), net = require('net'), crypto = require('crypto');
+const http = require('http'), net = require('net');
 function freePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer(); server.once('error', reject);
@@ -272,30 +306,17 @@ const httpJson = (port, p) => new Promise(res => {
   const req = http.get({ host: '127.0.0.1', port, path: p }, r => { let d = ''; r.on('error', () => res(null)); r.on('data', c => d += c); r.on('end', () => { try { res(JSON.parse(d)); } catch { res(null); } }); });
   req.setTimeout(3000, () => { req.destroy(); res(null); }); req.on('error', () => res(null));
 });
+const WebSocket = app.isPackaged ? require(path.join(process.resourcesPath, 'ws')) : require('ws');
 function cdp(wsUrl, method, params) {
-  return new Promise(res => {
-    const u = new URL(wsUrl); const sock = net.connect(+u.port, u.hostname); let buf = Buffer.alloc(0), up = false, text = '';
-    const end = (v) => { clearTimeout(t); sock.destroy(); res(v); };
-    const t = setTimeout(() => end(null), 8000);
-    sock.on('error', () => end(null)); sock.on('close', () => end(null));
-    sock.on('connect', () => sock.write(`GET ${u.pathname} HTTP/1.1\r\nHost: ${u.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`));
-    sock.on('data', d => {
-      buf = Buffer.concat([buf, d]);
-      if (!up) {
-        const i = buf.indexOf('\r\n\r\n'); if (i < 0) return; buf = buf.slice(i + 4); up = true;
-        const pl = Buffer.from(JSON.stringify({ id: 1, method, params })), mask = crypto.randomBytes(4);
-        const h = pl.length < 126 ? Buffer.from([0x81, 0x80 | pl.length]) : pl.length < 65536 ? Buffer.from([0x81, 0xfe, pl.length >> 8, pl.length & 255]) : (() => { const b = Buffer.alloc(10); b[0] = 0x81; b[1] = 0xff; b.writeBigUInt64BE(BigInt(pl.length), 2); return b; })();
-        sock.write(Buffer.concat([h, mask, Buffer.from(pl.map((b, k) => b ^ mask[k % 4]))]));
-      }
-      for (;;) {
-        if (buf.length < 2) return;
-        let len = buf[1] & 127, off = 2;
-        if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
-        else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
-        if (buf.length < off + len) return;
-        const op = buf[0] & 15, fin = buf[0] & 128; text += op === 8 ? '' : buf.slice(off, off + len).toString('utf8'); buf = buf.slice(off + len);
-        if (fin && (op === 1 || op === 0)) { try { const m = JSON.parse(text); if (m.id === 1) return end(m.result || {}); } catch {} text = ''; }
-      }
+  return new Promise(resolve => {
+    const socket = new WebSocket(wsUrl, { handshakeTimeout: 8000, maxPayload: 4 * 1024 * 1024 });
+    let done = false;
+    const finish = value => { if (done) return; done = true; clearTimeout(timer); socket.terminate(); resolve(value); };
+    const timer = setTimeout(() => finish(null), 8000);
+    socket.on('open', () => socket.send(JSON.stringify({ id: 1, method, params })));
+    socket.on('error', () => finish(null)); socket.on('close', () => finish(null));
+    socket.on('message', data => {
+      try { const message = JSON.parse(data.toString('utf8')); if (message.id === 1) finish(message.result || {}); } catch {}
     });
   });
 }
