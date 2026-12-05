@@ -194,3 +194,20 @@ test('Older Antigravity CLI falls back only for an unsupported command', async (
   assert.equal(calls, 2);
   assert.equal(vm.runInContext('store.accounts[0].wk.pct', c), 20);
 });
+
+test('Automatic reload never falls back to visible Chrome, CLI, or PowerShell when the hidden launcher is absent', async () => {
+  const { EventEmitter } = require('node:events');
+  let launches = 0;
+  const c = load({ setTimeout: (fn, ms) => ms === 3000 ? 0 : setTimeout(fn, 0) }, {
+    fs: { ...fs, existsSync: p => String(p).endsWith('hidelaunch.exe') ? false : fs.existsSync(p) },
+    child_process: { ...require('node:child_process'),
+      spawn() { launches++; const p = new EventEmitter(); p.kill = () => {}; process.nextTick(() => p.emit('exit', 0)); return p; },
+      execFile(exe, args, options, callback) { launches++; process.nextTick(() => callback(new Error('not available'), '', '')); }
+    }
+  });
+  const account = { id: 'test', mode: 'auto', url: 'https://chatgpt.com/settings/usage' };
+  await c.readAccount(account);
+  assert.equal(account.status, 'error');
+  await assert.rejects(c.readAgy({ id: 'cli', mode: 'cli' }));
+  assert.equal(launches, 0, 'No external process may start without desktop isolation');
+});

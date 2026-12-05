@@ -35,6 +35,10 @@ static class HideLaunch
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern IntPtr CreateDesktop(string name, IntPtr dev, IntPtr devmode, int flags, uint access, IntPtr sa);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr h);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SetThreadDesktop(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint id);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr h, uint code);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool CreateProcess(string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
     [DllImport("kernel32.dll")] static extern uint ResumeThread(IntPtr h);
@@ -66,6 +70,13 @@ static class HideLaunch
         string name = "aiud-" + Guid.NewGuid().ToString("N").Substring(0, 8);
         IntPtr d = CreateDesktop(name, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
         if (d == IntPtr.Zero) return 3;
+        // 생성자 스레드까지 숨김 데스크톱에 둔다. 콘솔 호스트·하위 실행기의
+        // 암묵적 창도 사용자가 입력 중인 데스크톱에 생성되지 않게 한다.
+        IntPtr previous = GetThreadDesktop(GetCurrentThreadId());
+        if (!SetThreadDesktop(d)) { CloseDesktop(d); return 5; }
+        IntPtr job = IntPtr.Zero, info = IntPtr.Zero;
+        var pi = new PROCESS_INFORMATION();
+        try {
         si.lpDesktop = "winsta0\\" + name;
         si.dwFlags = 0x101; // STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES
         si.wShowWindow = 0; // SW_HIDE
@@ -73,22 +84,29 @@ static class HideLaunch
         foreach (var h in new[] { si.hStdInput, si.hStdOutput, si.hStdError }) if (h != IntPtr.Zero && h != new IntPtr(-1)) SetHandleInformation(h, 1, 1);
 
         // 이 프로그램이 죽으면 자식도 같이 종료되도록 Job 에 넣는다
-        IntPtr job = CreateJobObject(IntPtr.Zero, null);
+        job = CreateJobObject(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) return 6;
         var ext = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
         ext.Basic.LimitFlags = 0x2000; // KILL_ON_JOB_CLOSE
         int len = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
-        IntPtr p = Marshal.AllocHGlobal(len); Marshal.StructureToPtr(ext, p, false);
-        SetInformationJobObject(job, 9, p, len);
+        info = Marshal.AllocHGlobal(len); Marshal.StructureToPtr(ext, info, false);
+        if (!SetInformationJobObject(job, 9, info, len)) return 6;
 
-        PROCESS_INFORMATION pi;
         var sb = new StringBuilder(rest);
         // CREATE_SUSPENDED | CREATE_NO_WINDOW
-        if (!CreateProcess(null, sb, IntPtr.Zero, IntPtr.Zero, true, 0x4 | 0x08000000, IntPtr.Zero, null, ref si, out pi)) { CloseDesktop(d); return 4; }
-        AssignProcessToJobObject(job, pi.hProcess);
-        ResumeThread(pi.hThread);
+        if (!CreateProcess(null, sb, IntPtr.Zero, IntPtr.Zero, true, 0x4 | 0x08000000, IntPtr.Zero, null, ref si, out pi)) return 4;
+        if (!AssignProcessToJobObject(job, pi.hProcess)) { TerminateProcess(pi.hProcess, 7); return 7; }
+        if (ResumeThread(pi.hThread) == 0xFFFFFFFF) return 8;
         WaitForSingleObject(pi.hProcess, 0xFFFFFFFF);
         uint code; GetExitCodeProcess(pi.hProcess, out code);
-        CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CloseHandle(job); CloseDesktop(d);
         return (int)code;
+        } finally {
+            if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+            if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+            if (job != IntPtr.Zero) CloseHandle(job);
+            if (info != IntPtr.Zero) Marshal.FreeHGlobal(info);
+            SetThreadDesktop(previous);
+            CloseDesktop(d);
+        }
     }
 }

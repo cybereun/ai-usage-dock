@@ -66,27 +66,11 @@ function parseUsage(text) {
 }
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-// 숨김 데스크톱 실행기: 읽기용 Chrome·agy 를 사용자 화면에 보이지 않는 별도 데스크톱에서 실행한다 (없으면 기존 방식으로 대체)
+// 자동 조회는 전용 숨김 데스크톱에서만 실행한다. 실행기가 없으면 창을 띄우지 않고 중단한다.
 const HL = path.join(__dirname, 'bin', 'hidelaunch.exe').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 const hasHL = fs.existsSync(HL);
-// 읽기용 Chrome 창을 작업표시줄에 보이지 않게 숨긴다 (창은 숨겨져도 페이지는 정상 동작).
-// 숨김 도우미(PowerShell)를 앱과 함께 한 번만 띄워 두고, 새 Chrome 의 PID 를 파일로 알려 준다.
-const HIDE_PS = "Add-Type 'using System; using System.Runtime.InteropServices; public class HW { delegate bool EP(IntPtr h, IntPtr l); [DllImport(\"user32.dll\")] static extern bool EnumWindows(EP e, IntPtr l); [DllImport(\"user32.dll\")] static extern bool IsWindowVisible(IntPtr h); [DllImport(\"user32.dll\")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport(\"user32.dll\")] static extern bool ShowWindow(IntPtr h, int c); public static void HideAll(uint pid) { EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) ShowWindow(h, 0); return true; }, IntPtr.Zero); } }'; $f = '__FILE__'; while (Get-Process -Id __PARENT__ -ErrorAction SilentlyContinue) { try { $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); foreach ($l in [IO.File]::ReadAllLines($f)) { $x = $l.Split(' '); if ($x.Count -eq 2 -and ($now - [int64]$x[1]) -lt 60000) { [HW]::HideAll([uint32]$x[0]) } } } catch {}; Start-Sleep -Milliseconds 30 }";
-let hideFile = '', hider = null;
-function startHider() {
-  if (hasHL) return;
-  try {
-    hideFile = path.join(app.getPath('userData'), 'hide.pids'); fs.writeFileSync(hideFile, '');
-    const script = HIDE_PS.split('__FILE__').join(hideFile.replace(/'/g, "''")).split('__PARENT__').join(String(process.pid));
-    hider = spawn('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { stdio: 'ignore', windowsHide: true });
-    hider.on('exit', () => { hider = null; });
-  } catch {}
-}
-function hideWindowsOf(pid) {
-  if (hasHL) return;
-  if (!hider) startHider();
-  try { fs.appendFileSync(hideFile, pid + ' ' + Date.now() + '\n'); } catch {}
-}// 읽기용 Chrome 이 쌓는 캐시·임시 데이터를 지워 로그인 폴더가 커지지 않게 한다 (쿠키·로그인은 유지)
+const HIDDEN_REQUIRED = '숨김 실행기가 없어 자동 조회를 중단했어요. 앱을 다시 설치해 주세요.';
+// 읽기용 Chrome 이 쌓는 캐시·임시 데이터를 지워 로그인 폴더가 커지지 않게 한다 (쿠키·로그인은 유지)
 const JUNK_TOP = ['DeferredBrowserMetrics', 'WasmTtsEngine', 'ActorSafetyLists', 'GrShaderCache', 'ShaderCache', 'GraphiteDawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'component_crx_cache', 'optimization_guide_model_store', 'OptGuideOnDeviceModel', 'Crashpad', 'BrowserMetrics', 'Safe Browsing', 'segmentation_platform', 'extensions_crx_cache', 'Subresource Filter', 'OnDeviceHeadSuggestModel', 'screen_ai', 'AutofillStates', 'FileTypePolicies', 'MEIPreload', 'PrivacySandboxAttestationsPreloaded', 'TrustTokenKeyCommitments', 'WidevineCdm', 'Certificate Revocation Lists'];
 const JUNK_DEFAULT = ['Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'Service Worker', 'File System', 'Extensions', 'blob_storage', 'shared_proto_db', 'optimization_guide_prediction_model_downloads'];
 function cleanProfile(dir) {
@@ -151,10 +135,11 @@ function syncAgyAccounts(acc, groups) {
 }
 let agyPending = null;
 async function readAgy(acc) {
+  if (!hasHL) throw new Error(HIDDEN_REQUIRED);
   if (!agyPending) {
     const exe = fs.existsSync(AGY) ? AGY : 'agy';
     const run = args => new Promise((resolve, reject) => {
-      execFile(hasHL ? HL : exe, hasHL ? [exe, ...args] : args, { timeout: 45000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (e, stdout, stderr) => {
+      execFile(HL, [exe, ...args], { timeout: 45000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (e, stdout, stderr) => {
         if (e) { e.unsupported = /unknown (?:command|flag)|unrecognized|not defined|flag provided but not defined/i.test(stderr || stdout || ''); reject(e); }
         else resolve(stdout || '');
       });
@@ -175,10 +160,11 @@ async function readAgy(acc) {
 }
 const loginSessions = new Map();
 function recoverProfileBrowser(id) {
+  if (!hasHL) return Promise.resolve(false);
   // 구버전에서 남은 브라우저는 새 포트로 열리지 않는다. 이 앱의 해당 프로필만 복구한다.
   const script = "$pattern = '--user-data-dir=\"?' + [regex]::Escape($env:AIUD_PROFILE) + '\"?(?=\\s|$)'; $count = 0; Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(chrome|msedge)\\.exe$' -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -match $pattern } | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; $count++ }; Write-Output $count";
   const args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
-  return new Promise(resolve => execFile(hasHL ? HL : 'powershell.exe', hasHL ? ['powershell.exe', ...args] : args,
+  return new Promise(resolve => execFile(HL, ['powershell.exe', ...args],
     { timeout: 15000, windowsHide: true, env: { ...process.env, AIUD_PROFILE: profileDir(id) } },
     (error, out) => resolve(!error && Number(out.trim()) > 0)));
 }
@@ -186,17 +172,17 @@ async function readAccount(acc, recovered = false) {
   if (loginSessions.has(acc.id)) return;
   if (acc.mode === 'cli') return readAgy(acc);
   if (acc.mode === 'manual') { acc.status = 'manual'; acc.updated = Date.now(); return; }
+  if (!hasHL) { acc.status = 'error'; acc.msg = HIDDEN_REQUIRED; return; }
   if (!acc.url) { acc.status = 'error'; acc.msg = 'URL 이 비어 있어요'; return; }
   const exe = browserExe();
   if (!exe) { acc.status = 'error'; acc.msg = 'Chrome 또는 Edge 가 필요해요'; return; }
   // 실제 Chrome 창을 화면 밖에 잠깐 띄워 읽고 닫는다 (헤드리스는 봇 검사에 막힘)
   const port = await freePort();
   const cargs = ['--user-data-dir=' + profileDir(acc.id), '--remote-debugging-port=' + port, '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', '--disk-cache-size=1', '--media-cache-size=1', '--disable-component-update', '--start-minimized', '--window-position=-32000,-32000', '--window-size=900,700', acc.url];
-  const p = hasHL ? spawn(HL, [exe, '--disable-gpu', ...cargs], { stdio: 'ignore', windowsHide: true }) : spawn(exe, cargs, { stdio: 'ignore' });
+  const p = spawn(HL, [exe, '--disable-gpu', ...cargs], { stdio: 'ignore', windowsHide: true });
   let launchError = false, exited = false;
   p.on('error', () => { launchError = true; });
   p.on('exit', () => { exited = true; });
-  hideWindowsOf(p.pid);
   let usage = null, text = '', seen = false;
   try {
   for (let i = 0; i < 30 && !usage && !launchError && !exited; i++) {
@@ -405,7 +391,7 @@ let timer;
 function schedule() { clearInterval(timer); timer = setInterval(() => refresh(), Math.max(1, store.settings.intervalMin) * 60000); }
 
 app.whenReady().then(() => {
-  load(); createWidget(); startHider(); setTimeout(cleanAllProfiles, 20000);
+  load(); createWidget(); setTimeout(cleanAllProfiles, 20000);
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'icon.png')).resize({ width: 32, height: 32 })); tray.setToolTip('AI 사용량');
   const menu = () => Menu.buildFromTemplate([
     { label: '지금 보기 (Ctrl+Alt+U)', click: () => togglePin() },

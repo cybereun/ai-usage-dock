@@ -1,12 +1,14 @@
 {
   "name": "ai-usage-dock",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Claude · Codex · Antigravity 사용량을 한눈에 보여주는 데스크톱 위젯",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/*.test.cjs",
-    "build": "electron-builder --win nsis zip --x64"
+    "build": "electron-builder --win nsis zip --x64",
+    "test:launcher": "node tests/launcher-smoke.cjs",
+    "prebuild": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tools/build-launcher.ps1"
   },
   "devDependencies": {
     "electron": "^33.4.11",
@@ -26,7 +28,9 @@
       "package.json"
     ],
     "asar": true,
-    "asarUnpack": ["src/bin/*.exe"],
+    "asarUnpack": [
+      "src/bin/*.exe"
+    ],
     "win": {
       "icon": "src/icon.ico",
       "executableName": "AI 사용량",
@@ -38,7 +42,8 @@
       "perMachine": false,
       "shortcutName": "AI 사용량",
       "deleteAppDataOnUninstall": false,
-      "runAfterFinish": false
+      "runAfterFinish": false,
+      "include": "tools/installer.nsh"
     }
   }
 }
