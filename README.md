@@ -31,8 +31,8 @@ Claude · Codex · Antigravity 같은 AI 서비스의 **5시간 · 주간 사용
 | 서비스 | 읽는 방식 | 비고 |
 | --- | --- | --- |
 | Claude | 자동 (Chrome 로그인) | 사용량 설정 화면을 읽음 |
-| Codex (ChatGPT) | 자동 (Chrome 로그인) | `chatgpt.com/codex/cloud/settings/usage` |
-| Antigravity | 자동 (`agy` CLI) | Gemini 모델 / Claude·GPT 모델 2개 카드 |
+| Codex (ChatGPT) | 자동 (Chrome 로그인) | `chatgpt.com/settings/usage?tab=overview` · 계정별 프로필 유지 |
+| Antigravity | 자동 (`agy` CLI) | 최신 한도 그룹과 포함 모델을 자동 반영 |
 | Gemini · Grok · 기타 | 수동 입력 | 사용량 화면 주소를 알면 자동 읽기로 전환 가능 |
 
 ## 설치
@@ -48,7 +48,7 @@ Claude · Codex · Antigravity 같은 AI 서비스의 **5시간 · 주간 사용
 
 1. 앱을 실행하면 설정 창이 열립니다. **＋ 계정 추가**에서 서비스를 고르고 별명을 입력해 추가합니다.
 2. **Claude / Codex**: 계정 옆 **[로그인]** 을 누르면 Chrome 창이 열립니다. 로그인하면 사용량을 읽고 **창이 자동으로 닫힙니다.** (구글 로그인도 가능)
-3. **Antigravity**: 추가하면 `agy /usage` 로 자동으로 읽습니다. (`agy` CLI 가 설치·로그인되어 있어야 함)
+3. **Antigravity**: 추가하면 `agy usage --json` 으로 자동으로 읽습니다. (`agy` CLI 가 설치·로그인되어 있어야 함. 구버전 CLI 는 `/usage` 로 대체 조회.) 서비스에서 모델 그룹을 바꾸면 카드를 갱신하고, 각 카드에 현재 포함된 모델을 표시합니다.
 4. **Gemini · Grok 등**: 수동 입력 칸에 5시간 / 주간 % 를 적습니다.
 5. 화면 맨 위 가운데, 또는 작업표시줄 시계에 마우스를 대면 위젯이 나타납니다.
 
@@ -66,14 +66,27 @@ Claude · Codex · Antigravity 같은 AI 서비스의 **5시간 · 주간 사용
 - 사용량은 서비스 화면의 글자를 읽는 방식이라, 서비스가 화면을 바꾸면 읽지 못할 수 있습니다. 그때는 수동 입력으로 바꿔 쓰세요.
 - 갱신할 때 Chrome 창이 화면 밖에 잠깐 떴다 사라집니다.
 - 다른 PC에서는 계정마다 로그인을 한 번 다시 해야 합니다.
+- **업그레이드**: 실행 중인 앱을 종료하고 설치본을 실행하세요. 기본 설치 위치는 `%LOCALAPPDATA%\Programs\AI-Usage-Dock` 이며, 기존 `data` 폴더의 계정·로그인을 유지합니다. 휴대용은 기존 폴더에 덮어 쓰고 `data` 폴더를 보존하세요. 다른 폴더에서 실행하면 별도의 데이터를 사용합니다.
+- Codex 표시는 서비스의 공유 플랜 한도입니다. 사용량 화면에 안내된 Codex · Work 등과 한도를 공유할 수 있습니다. Antigravity 는 모델별 개별 한도가 아닌 **그룹 공유 한도**입니다.
 
 ## 개발
 
 ```bash
 git clone https://github.com/cybereun/ai-usage-dock.git
 cd ai-usage-dock
-npm install --save-dev electron@33
-npx electron .
+npm ci
+npm start
+npm test
+npm run build
+```
+
+Windows 에서 빌드하면 `dist/` 에 설치 EXE 와 휴대용 ZIP 이 생성됩니다. Electron 설치 스크립트가 차단된 환경에서는 `node node_modules/electron/install.js` 를 실행한 후 빌드합니다.
+
+실제 로그인 프로필로 조회를 검증하려면 앱을 종료한 뒤 PowerShell 에서 다음을 실행합니다. 계정 파일을 저장하거나 로그인 정보를 출력하지 않고, 실제 조회를 두 차례 수행합니다.
+
+```powershell
+$env:AIUD_TEST_DATA = "$env:LOCALAPPDATA\Programs\AI-Usage-Dock\data"
+node tests/live-readers.cjs
 ```
 
 ```
@@ -87,6 +100,14 @@ tools/make-icon.ps1   # 아이콘 생성 + exe 아이콘 교체
 ```
 
 ## 릴리즈 히스토리
+
+### v1.0.6 — 2026-12-05
+- Codex 의 새 사용량 주소로 기존 계정을 자동 전환하고, 남은 비율과 주간 초기화 날짜(일·시간)를 정확히 표시
+- 조회 후 숨김 Chrome 을 항상 정리해 다음 갱신이 연결 실패로 이어지는 문제 수정
+- 조회 오류가 발생해도 로딩·잠금 상태를 해제해 재조회 가능, 로그인 중 중복 조회 방지
+- Antigravity 의 `agy usage --json` 지원 및 구버전 CLI 호환 조회
+- 사라진 모델 그룹을 정리하고 새 그룹·최신 포함 모델을 자동 반영, 없는 한도는 `해당 없음`으로 표시
+- 설치 EXE·휴대용 ZIP 을 동일한 소스에서 재현 가능하게 빌드하고 회귀 테스트 추가
 
 ### v1.0.5 — 2026-11-03
 - 사용량을 읽을 때 터미널 창과 Chrome 작업표시줄 깜빡임이 전혀 보이지 않도록 개선 (보이지 않는 별도 화면에서 실행)

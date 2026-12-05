@@ -14,7 +14,7 @@ const profileDir = (id) => path.join(app.getPath('userData'), 'profiles', id);
 
 const SERVICES = {
   claude: { name: 'Claude', color: '#d97757', url: 'https://claude.ai/settings/usage', mode: 'auto' },
-  codex: { name: 'Codex', color: '#10a37f', url: 'https://chatgpt.com/codex/cloud/settings/usage', mode: 'auto' },
+  codex: { name: 'Codex', color: '#10a37f', url: 'https://chatgpt.com/settings/usage?tab=overview', mode: 'auto' },
   gemini: { name: 'Gemini', color: '#4f8cff', url: 'https://gemini.google.com/app', mode: 'manual' },
   antigravity: { name: 'Antigravity', color: '#a855f7', url: '', mode: 'cli' },
   grok: { name: 'Grok', color: '#9ca3af', url: 'https://grok.com', mode: 'manual' },
@@ -29,7 +29,7 @@ const WIDTH = 760;
 
 const file = () => path.join(app.getPath('userData'), 'data.json');
 function load() {
-  try { const d = JSON.parse(fs.readFileSync(file(), 'utf8')); store = { accounts: d.accounts || [], settings: { ...DEFAULT_SETTINGS, ...d.settings } }; if (store.settings.intervalMin === 3) store.settings.intervalMin = 10; store.accounts.forEach(a => { if (a.url === 'https://chatgpt.com/codex/settings/usage') a.url = SERVICES.codex.url; }); } catch {}
+  try { const d = JSON.parse(fs.readFileSync(file(), 'utf8')); store = { accounts: d.accounts || [], settings: { ...DEFAULT_SETTINGS, ...d.settings } }; if (store.settings.intervalMin === 3) store.settings.intervalMin = 10; store.accounts.forEach(a => { a.loading = false; if (/^https:\/\/chatgpt\.com\/codex\/(?:cloud\/)?settings\/usage\/?$/.test(a.url)) a.url = SERVICES.codex.url; }); } catch {}
 }
 function save() { try { fs.writeFileSync(file(), JSON.stringify(store, null, 1)); } catch {} }
 function publish() {
@@ -41,26 +41,33 @@ function publish() {
 // ---------- 사용량 읽기 ----------
 function parseUsage(text) {
   const lines = text.split(/\n+/).map(s => s.trim()).filter(Boolean);
-  const joined = lines.join('\n');
-  const find = (re) => {
-    const m = re.exec(joined); if (!m) return null;
-    const seg = joined.slice(m.index, m.index + 260);
-    const p = /(\d+(?:\.\d+)?)\s*%\s*(used|remaining|left|사용|남음|남았)?/i.exec(seg);
+  const session = /current session|5[\s-]?hours?(?:\s+(?:usage|limit))?|5\s*시간(?:\s*(?:단위|사용))?\s*한도|현재 세션|^5\s*시간$/i;
+  const weekly = /이번 주|weekly(?:\s+(?:usage|limits?))?|this week|per week|주간(?:\s*사용)?\s*한도|^주간$/i;
+  const boundary = /credits?|크레딧|사용 한도 초기화|rate.limit resets?|code review|코드 리뷰|daily limit|일일 한도/i;
+  const find = re => {
+    const index = lines.findIndex(l => re.test(l)); if (index < 0) return null;
+    const block = [lines[index]];
+    for (let i = index + 1; i < lines.length && block.join('\n').length < 500; i++) {
+      if (session.test(lines[i]) || weekly.test(lines[i]) || boundary.test(lines[i])) break;
+      block.push(lines[i]);
+    }
+    const seg = block.join('\n');
+    const p = /(\d+(?:\.\d+)?)\s*%/.exec(seg);
     if (!p) return null;
     let pct = parseFloat(p[1]);
-    const rem = /remaining|left|남음|남았/i.test(p[2] || '') || /remaining|left|남음|남았/i.test(seg.slice(p.index, p.index + 40));
+    const pctLine = block.find(l => /\d\s*%/.test(l)) || '';
+    const rem = /remaining|left|남음|남았|남은|잔여/i.test(pctLine);
     if (rem) pct = 100 - pct;
-    const r = /(resets?[^\n]{0,40}|재설정[^\n]{0,30}|초기화[^\n]{0,30}|\d+\s*(?:시간|분|hr|min)[^\n]{0,10}(?:후|left|remaining)[^\n]{0,12})/i.exec(seg);
-    return { pct: Math.max(0, Math.min(100, Math.round(pct))), reset: r ? r[1].trim().replace(/^(재설정|resets?)\s*[:：]?\s*/i, '') : '' };
+    const reset = block.find(l => /resets?|재설정|초기화/i.test(l)) || '';
+    return { pct: clampPct(pct), reset: reset.replace(/^(재설정|resets?)\s*[:：]?\s*/i, '') };
   };
-  const h5 = find(/current session|5[\s-]?hour|5시간|현재 세션/i);
-  const wk = find(/이번 주|weekly limits?|this week/i) || find(/weekly|per week|week\b|주간/i);
-  return h5 || wk ? { h5: h5 || { pct: 0, reset: '' }, wk: wk || { pct: 0, reset: '' } } : null;
+  const h5 = find(session), wk = find(weekly);
+  return h5 || wk ? { h5: h5 || { pct: 0, reset: '', na: true }, wk: wk || { pct: 0, reset: '', na: true } } : null;
 }
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 // 숨김 데스크톱 실행기: 읽기용 Chrome·agy 를 사용자 화면에 보이지 않는 별도 데스크톱에서 실행한다 (없으면 기존 방식으로 대체)
-const HL = path.join(__dirname, 'bin', 'hidelaunch.exe');
+const HL = path.join(__dirname, 'bin', 'hidelaunch.exe').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 const hasHL = fs.existsSync(HL);
 // 읽기용 Chrome 창을 작업표시줄에 보이지 않게 숨긴다 (창은 숨겨져도 페이지는 정상 동작).
 // 숨김 도우미(PowerShell)를 앱과 함께 한 번만 띄워 두고, 새 Chrome 의 PID 를 파일로 알려 준다.
@@ -95,24 +102,45 @@ const agyName = (g) => AGY_NAMES[g.toLowerCase()] || g;
 const clampPct = (n) => Math.max(0, Math.min(100, Math.round(n)));
 function parseAgy(out) {
   const groups = {};
+  out = out.replace(/\x1b\[[0-9;]*m/g, '').trim();
+  if (out.startsWith('{')) {
+    const data = JSON.parse(out);
+    if (data.status && data.status !== 'SUCCESS') throw new Error('Antigravity 사용량 조회에 실패했어요. agy 로그인 상태를 확인해 주세요.');
+    const source = data.command?.data?.groups;
+    if (Array.isArray(source)) {
+      for (const g of source) {
+        if (!g.name || !Array.isArray(g.buckets)) continue;
+        const parsed = { models: String(g.description || '').replace(/^Models within this group:\s*/i, '') };
+        for (const b of g.buckets) {
+          const kind = b.window === '5h' ? 'h5' : b.window === 'weekly' ? 'wk' : null;
+          if (!kind || typeof b.remaining_fraction !== 'number' || !Number.isFinite(b.remaining_fraction) || b.remaining_fraction < 0 || b.remaining_fraction > 1) continue;
+          parsed[kind] = { pct: clampPct(100 * (1 - b.remaining_fraction)), reset: fmtReset(b.reset_time) };
+        }
+        if (parsed.h5 || parsed.wk) groups[g.name] = parsed;
+      }
+      return groups;
+    }
+    return typeof data.response === 'string' ? parseAgy(data.response) : groups;
+  }
   for (const l of out.split(/\r?\n/)) {
     const c = l.split('\t'); if (c.length < 3) continue;
     const kind = /five hour/i.test(c[1]) ? 'h5' : /weekly/i.test(c[1]) ? 'wk' : null; if (!kind) continue;
-    const pct = parseFloat(c[2]); if (isNaN(pct)) continue;
+    const pct = parseFloat(c[2]); if (!c[0].trim() || !Number.isFinite(pct) || pct < 0 || pct > 100) continue;
     (groups[c[0].trim()] ||= {})[kind] = { pct: clampPct(100 - pct), reset: fmtReset(c[3]) };
   }
   return groups;
 }
-const applyAgy = (acc, g) => Object.assign(acc, { h5: g.h5 || { pct: 0, reset: '', na: true }, wk: g.wk || { pct: 0, reset: '', na: true }, status: 'ok', msg: '', updated: Date.now() });
-async function readAgy(acc) {
-  const out = await new Promise(res => hasHL ? execFile(HL, [fs.existsSync(AGY) ? AGY : 'agy', '-p', '/usage', '--print-timeout', '25s'], { timeout: 45000, windowsHide: true }, (e, o) => res(o || '')) : execFile(fs.existsSync(AGY) ? AGY : 'agy', ['-p', '/usage', '--print-timeout', '25s'], { timeout: 45000, windowsHide: true }, (e, o) => res(o || '')));
-  const groups = parseAgy(out);
-  const keyOf = (g) => Object.keys(groups).find(k => k.toLowerCase() === String(g || '').toLowerCase());
-  const mine = keyOf(acc.group || 'Gemini Models');
-  if (!mine) { acc.status = 'error'; acc.msg = Object.keys(groups).length ? '이 그룹의 사용량이 CLI 에 없어요' : (out.trim() ? '사용량 형식을 읽지 못했어요' : 'agy CLI 를 실행하지 못했어요 (설치·로그인 확인)'); return; }
-  applyAgy(acc, groups[mine]);
-  // CLI 에 새 모델 그룹(예: Gemini 4 Argon)이 생기면 카드를 자동으로 추가한다
-  const have = new Set(store.accounts.filter(a => a.service === 'antigravity' && a.mode === 'cli').map(a => String(a.group || 'Gemini Models').toLowerCase()));
+const applyAgy = (acc, g) => Object.assign(acc, { h5: g.h5 || { pct: 0, reset: '', na: true }, wk: g.wk || { pct: 0, reset: '', na: true }, models: g.models || '', status: 'ok', msg: '', updated: Date.now() });
+function syncAgyAccounts(acc, groups) {
+  const keys = Object.keys(groups);
+  if (!keys.length) throw new Error('Antigravity 사용량 형식을 읽지 못했어요. agy 업데이트·로그인을 확인해 주세요.');
+  const keyOf = g => keys.find(k => k.toLowerCase() === String(g || 'Gemini Models').toLowerCase());
+  // 성공한 전체 응답에서만 사라진 그룹을 정리한다. 로그인 실패 시 기존 카드는 보존한다.
+  store.accounts = store.accounts.filter(a => a.service !== 'antigravity' || a.mode !== 'cli' || keyOf(a.group));
+  for (const a of store.accounts.filter(a => a.service === 'antigravity' && a.mode === 'cli')) {
+    const key = keyOf(a.group); a.group = key; applyAgy(a, groups[key]);
+  }
+  const have = new Set(store.accounts.filter(a => a.service === 'antigravity' && a.mode === 'cli').map(a => a.group.toLowerCase()));
   const ignored = (store.settings.ignoredGroups || []).map(x => x.toLowerCase());
   const prefix = (acc.label || '').split(' · ')[0];
   for (const g of Object.keys(groups)) {
@@ -120,34 +148,79 @@ async function readAgy(acc) {
     have.add(g.toLowerCase());
     store.accounts.push(applyAgy({ id: uid(), service: 'antigravity', group: g, label: [prefix, agyName(g)].filter(Boolean).join(' · '), url: '', mode: 'cli' }, groups[g]));
   }
-}async function readAccount(acc) {
+}
+let agyPending = null;
+async function readAgy(acc) {
+  if (!agyPending) {
+    const exe = fs.existsSync(AGY) ? AGY : 'agy';
+    const run = args => new Promise((resolve, reject) => {
+      execFile(hasHL ? HL : exe, hasHL ? [exe, ...args] : args, { timeout: 45000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (e, stdout, stderr) => {
+        if (e) { e.unsupported = /unknown (?:command|flag)|unrecognized|not defined|flag provided but not defined/i.test(stderr || stdout || ''); reject(e); }
+        else resolve(stdout || '');
+      });
+    });
+    agyPending = (async () => {
+      let out;
+      try { out = await run(['usage', '--json']); }
+      catch (e) {
+        if (!e.unsupported) throw new Error('agy CLI 사용량 조회에 실패했어요 (설치·로그인 또는 연결 확인)');
+        out = await run(['-p', '/usage', '--print-timeout', '25s']);
+      }
+      const groups = parseAgy(out);
+      if (!Object.keys(groups).length) throw new Error('Antigravity 사용량 형식을 읽지 못했어요. agy 업데이트·로그인을 확인해 주세요.');
+      return groups;
+    })().finally(() => { agyPending = null; });
+  }
+  syncAgyAccounts(acc, await agyPending);
+}
+const loginSessions = new Map();
+function recoverProfileBrowser(id) {
+  // 구버전에서 남은 브라우저는 새 포트로 열리지 않는다. 이 앱의 해당 프로필만 복구한다.
+  const script = "$pattern = '--user-data-dir=\"?' + [regex]::Escape($env:AIUD_PROFILE) + '\"?(?=\\s|$)'; $count = 0; Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(chrome|msedge)\\.exe$' -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -match $pattern } | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; $count++ }; Write-Output $count";
+  const args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+  return new Promise(resolve => execFile(hasHL ? HL : 'powershell.exe', hasHL ? ['powershell.exe', ...args] : args,
+    { timeout: 15000, windowsHide: true, env: { ...process.env, AIUD_PROFILE: profileDir(id) } },
+    (error, out) => resolve(!error && Number(out.trim()) > 0)));
+}
+async function readAccount(acc, recovered = false) {
+  if (loginSessions.has(acc.id)) return;
   if (acc.mode === 'cli') return readAgy(acc);
   if (acc.mode === 'manual') { acc.status = 'manual'; acc.updated = Date.now(); return; }
   if (!acc.url) { acc.status = 'error'; acc.msg = 'URL 이 비어 있어요'; return; }
   const exe = browserExe();
   if (!exe) { acc.status = 'error'; acc.msg = 'Chrome 또는 Edge 가 필요해요'; return; }
   // 실제 Chrome 창을 화면 밖에 잠깐 띄워 읽고 닫는다 (헤드리스는 봇 검사에 막힘)
-  const port = 9300 + Math.floor(Math.random() * 600);
+  const port = await freePort();
   const cargs = ['--user-data-dir=' + profileDir(acc.id), '--remote-debugging-port=' + port, '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', '--disk-cache-size=1', '--media-cache-size=1', '--disable-component-update', '--start-minimized', '--window-position=-32000,-32000', '--window-size=900,700', acc.url];
   const p = hasHL ? spawn(HL, [exe, '--disable-gpu', ...cargs], { stdio: 'ignore', windowsHide: true }) : spawn(exe, cargs, { stdio: 'ignore' });
+  let launchError = false, exited = false;
+  p.on('error', () => { launchError = true; });
+  p.on('exit', () => { exited = true; });
   hideWindowsOf(p.pid);
   let usage = null, text = '', seen = false;
-  for (let i = 0; i < 22 && !usage; i++) {
+  try {
+  for (let i = 0; i < 30 && !usage && !launchError && !exited; i++) {
     await sleep(1500);
     const tabs = await httpJson(port, '/json');
     const list = (tabs || []).filter(x => x.type === 'page' && x.webSocketDebuggerUrl);
     if (!list.length) continue; seen = true;
     const host = (() => { try { return new URL(acc.url).hostname; } catch { return ''; } })();
-    list.sort((x, y) => (y.url.includes(host) ? 1 : 0) - (x.url.includes(host) ? 1 : 0));
-    for (const tab of list) {
+    const targets = list.filter(t => { try { return new URL(t.url).hostname === host; } catch { return false; } });
+    for (const tab of targets) {
       const r = await cdp(tab.webSocketDebuggerUrl, 'Runtime.evaluate', { expression: 'document.body.innerText', returnByValue: true });
-      const tx = (r && r.result && r.result.value) || ''; if (tab === list[0] && tx) text = tx;
+      const tx = (r && r.result && r.result.value) || ''; if (tx) text = tx;
       usage = parseUsage(tx); if (usage) break;
     }
   }
+  } finally {
   const v = await httpJson(port, '/json/version');
-  if (v && v.webSocketDebuggerUrl) await cdp(v.webSocketDebuggerUrl, 'Browser.close', {}); else p.kill();
+  try { if (v && v.webSocketDebuggerUrl) await cdp(v.webSocketDebuggerUrl, 'Browser.close', {}); }
+  finally { p.kill(); } // CDP 종료가 실패해도 숨김 실행기의 Job 에 속한 Chrome 을 반드시 정리
   setTimeout(() => cleanProfile(profileDir(acc.id)), 3000);
+  }
+  if (!seen && !recovered && await recoverProfileBrowser(acc.id)) {
+    await sleep(1000); return readAccount(acc, true);
+  }
   if (usage) Object.assign(acc, usage, { status: 'ok', msg: '', updated: Date.now() });
   else if (!seen) { acc.status = 'error'; acc.msg = 'Chrome 을 열지 못했어요 (로그인 창이 열려 있으면 닫아 주세요)'; }
   else if (/보안 확인|security check|verify you are human|Just a moment/i.test(text)) { acc.status = 'login'; acc.msg = '보안 확인이 필요해요 → [로그인]에서 한 번 통과해 주세요'; }
@@ -159,36 +232,60 @@ async function refresh(id) {
   const list = store.accounts.filter(a => !id || a.id === id);
   await Promise.all(list.map(async a => {
     if (busy.has(a.id)) return; busy.add(a.id); a.loading = true; publish();
-    await readAccount(a); a.loading = false; busy.delete(a.id); publish();
+    try { await readAccount(a); }
+    catch (e) { a.status = 'error'; a.msg = a.mode === 'cli' ? e.message : '사용량 조회 중 오류가 발생했어요. 다시 읽기를 눌러 주세요.'; logErr(e); }
+    finally { a.loading = false; busy.delete(a.id); publish(); }
   }));
 }
-function openLogin(id) {
+async function openLogin(id) {
   const acc = store.accounts.find(a => a.id === id); if (!acc || !acc.url) return;
+  if (loginSessions.has(id)) return;
   const exe = browserExe(); if (!exe) return;
-  const port = 9300 + Math.floor(Math.random() * 600);
-  const p = spawn(exe, ['--user-data-dir=' + profileDir(id), '--remote-debugging-port=' + port, '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', '--new-window', acc.url], { detached: true, stdio: 'ignore' });
-  let done = false;
-  p.on('exit', () => { clearInterval(poll); setTimeout(() => cleanProfile(profileDir(id)), 3000); if (!done) refresh(acc.id); });
+  loginSessions.set(id, true);
+  while (busy.has(id)) await sleep(250);
+  let port, p;
+  try {
+  port = await freePort();
+  p = spawn(exe, ['--user-data-dir=' + profileDir(id), '--remote-debugging-port=' + port, '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', '--new-window', acc.url], { detached: true, stdio: 'ignore' });
+  } catch (e) { loginSessions.delete(id); logErr(e); return; }
+  let done = false, polling = false;
+  const finish = () => { clearInterval(poll); loginSessions.delete(id); setTimeout(() => cleanProfile(profileDir(id)), 3000); };
+  p.on('exit', () => { finish(); if (!done) refresh(acc.id); });
+  p.on('error', () => { done = true; finish(); acc.status = 'error'; acc.msg = '로그인 브라우저를 열지 못했어요'; publish(); });
   // 로그인해서 사용량이 보이면 자동으로 읽고 Chrome 창을 닫는다
   const poll = setInterval(async () => {
-    if (done) return;
+    if (done || polling) return;
+    polling = true;
+    try {
     const tabs = await httpJson(port, '/json');
     for (const t of (tabs || []).filter(x => x.type === 'page' && x.webSocketDebuggerUrl)) {
+      try { if (new URL(t.url).hostname !== new URL(acc.url).hostname) continue; } catch { continue; }
       const r = await cdp(t.webSocketDebuggerUrl, 'Runtime.evaluate', { expression: 'document.body.innerText', returnByValue: true });
       const usage = parseUsage((r && r.result && r.result.value) || '');
       if (usage) {
-        done = true; clearInterval(poll);
+        done = true; finish();
         Object.assign(acc, usage, { status: 'ok', msg: '', updated: Date.now() }); publish();
         const v = await httpJson(port, '/json/version');
         if (v && v.webSocketDebuggerUrl) await cdp(v.webSocketDebuggerUrl, 'Browser.close', {}); else p.kill();
         return;
       }
     }
+    } catch (e) { logErr(e); }
+    finally { polling = false; }
   }, 3000);
 }
 // ---- 최소 CDP(WebSocket) 클라이언트: 로그인 창 내용을 읽기 위함 ----
 const http = require('http'), net = require('net'), crypto = require('crypto');
-const httpJson = (port, p) => new Promise(res => { http.get({ host: '127.0.0.1', port, path: p }, r => { let d = ''; r.on('data', c => d += c); r.on('end', () => { try { res(JSON.parse(d)); } catch { res(null); } }); }).on('error', () => res(null)); });
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer(); server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(() => resolve(port)); });
+  });
+}
+const httpJson = (port, p) => new Promise(res => {
+  const req = http.get({ host: '127.0.0.1', port, path: p }, r => { let d = ''; r.on('error', () => res(null)); r.on('data', c => d += c); r.on('end', () => { try { res(JSON.parse(d)); } catch { res(null); } }); });
+  req.setTimeout(3000, () => { req.destroy(); res(null); }); req.on('error', () => res(null));
+});
 function cdp(wsUrl, method, params) {
   return new Promise(res => {
     const u = new URL(wsUrl); const sock = net.connect(+u.port, u.hostname); let buf = Buffer.alloc(0), up = false, text = '';

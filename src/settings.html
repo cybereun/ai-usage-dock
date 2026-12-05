@@ -24,7 +24,7 @@ label.ck{display:flex;gap:8px;align-items:center;margin:8px 0;font-size:14px}
 <h2>계정</h2><div id="list"></div>
 <div class="box"><div class="row"><b>＋ 계정 추가</b>
 <select id="ns"></select><input id="nl" class="w" placeholder="별명 (예: 개인, 회사, 계정2)"><button class="p" id="add">추가</button></div>
-<div class="hint">Claude · Codex 는 <b>자동 읽기</b>(로그인 필요), Gemini · Antigravity · Grok 등은 처음엔 <b>수동 입력</b>이에요. 사용량 화면 주소를 알면 방식을 "자동"으로 바꾸고 주소를 넣어 보세요.</div></div>
+<div class="hint">Claude · Codex 는 <b>자동 읽기</b>(로그인 필요), Antigravity 는 <b>agy CLI 자동 읽기</b>(설치·로그인 필요)예요. 모델과 한도 그룹은 조회 결과에 맞춰 자동 갱신됩니다. Gemini · Grok 등은 <b>수동 입력</b>이에요.</div></div>
 <h2>표시 방식</h2><div class="box">
 <label class="ck"><input type="checkbox" id="tt"> 화면 맨 위 가운데에 마우스를 대면 나타나기</label>
 <label class="ck"><input type="checkbox" id="ct"> 작업표시줄 시계(오른쪽 아래)에 마우스를 대면 나타나기</label>
@@ -34,7 +34,7 @@ label.ck{display:flex;gap:8px;align-items:center;margin:8px 0;font-size:14px}
 <script>
 let S={accounts:[],services:{},settings:{}},sig='';
 const $=id=>document.getElementById(id);
-const esc=s=>String(s??'').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
 const gname=g=>({'gemini models':'Gemini 모델','claude and gpt models':'Claude·GPT 모델'})[String(g).toLowerCase()]||g;
 function groupSel(a){const cur=a.group||'Gemini Models';const all=[...new Set(['Gemini Models','Claude and GPT models',...S.accounts.filter(x=>x.service==='antigravity'&&x.group).map(x=>x.group),cur])];return '<select data-k="group">'+all.map(g=>'<option value="'+esc(g)+'"'+(g===cur?' selected':'')+'>'+esc(gname(g))+'</option>').join('')+'</select>'}
 function build(){
@@ -43,15 +43,16 @@ function build(){
 <div class="row"><span class="badge">${v.name}</span><input class="w" data-k="label" value="${esc(a.label)}" placeholder="별명">
 <select data-k="mode"><option value="auto"${a.mode==='auto'?' selected':''}>자동 읽기</option><option value="manual"${a.mode==='manual'?' selected':''}>수동 입력</option>${a.service==='antigravity'?`<option value="cli"${a.mode==='cli'?' selected':''}>CLI 읽기 (agy)</option>`:''}</select>
 <button class="g" data-a="up">▲</button><button class="g" data-a="dn">▼</button><button class="d" data-a="rm">삭제</button></div>
-${a.mode==='cli'?`<div class="row">${groupSel(a)}<button class="g" data-a="rf">지금 읽기</button><span class="msg">agy CLI 의 /usage 로 자동 읽기</span></div>`:a.mode==='auto'?`<div class="row"><input class="w" data-k="url" value="${esc(a.url)}" placeholder="사용량 화면 주소"><button data-a="login">로그인</button><button class="g" data-a="rf">지금 읽기</button></div>`
+${a.mode==='cli'?`<div class="row">${groupSel(a)}<button class="g" data-a="rf">지금 읽기</button><span class="msg">agy usage 로 자동 읽기</span></div><div class="hint" data-models></div>`:a.mode==='auto'?`<div class="row"><input class="w" data-k="url" value="${esc(a.url)}" placeholder="사용량 화면 주소"><button data-a="login">로그인</button><button class="g" data-a="rf">지금 읽기</button></div>`
 :`<div class="row">5시간 <input class="n" type="number" min="0" max="100" data-k="h5" value="${a.h5.pct}">% <input class="w" data-k="h5r" value="${esc(a.h5.reset)}" placeholder="초기화 시각 (선택)">
 주간 <input class="n" type="number" min="0" max="100" data-k="wk" value="${a.wk.pct}">% <input class="w" data-k="wkr" value="${esc(a.wk.reset)}" placeholder="초기화 시각 (선택)"></div>`}
 <div class="msg" data-st></div></div>`}).join('')||'<div class="box msg">아직 계정이 없어요. 아래에서 추가하세요.</div>';
 }
 function status(){document.querySelectorAll('.acc').forEach(el=>{const a=S.accounts.find(x=>x.id===el.dataset.id);if(!a)return;const m=el.querySelector('[data-st]');
+ const models=el.querySelector('[data-models]');if(models)models.textContent=a.models||'';
  m.className='msg '+(a.status==='ok'?'ok':a.status==='login'||a.status==='error'?'bad':'');
- m.textContent=a.loading?'읽는 중…':a.status==='ok'?`읽기 성공 · 5시간 ${a.h5.pct}% · 주간 ${a.wk.pct}%`:a.status==='login'?'로그인이 필요해요 → [로그인] 후 창을 닫으면 자동으로 읽어요':a.status==='error'?a.msg:a.status==='manual'?'수동 입력 값을 사용 중':''})}
-function sync(s){S=s;$('upd').innerHTML=S.update?`<div class="box" style="margin-bottom:14px;background:#eaf2ff;border-color:#cfe0ff"><b>새 버전 v${S.update.version} 이 나왔어요.</b> <button class="p" id="upb">받으러 가기</button></div>`:'';if(S.update)$('upb').onclick=()=>api.openUpdate();$('ver').textContent='현재 v'+(S.version||'');if(!$('ns').options.length)$('ns').innerHTML=Object.entries(S.services).map(([k,v])=>`<option value="${k}">${v.name}</option>`).join('');const n=S.accounts.map(a=>a.id+a.mode+a.service).join();if(n!==sig){sig=n;build()}status();
+ m.textContent=a.loading?'읽는 중…':a.status==='ok'?`읽기 성공 · 5시간 ${a.h5.na?'해당 없음':a.h5.pct+'%'} · 주간 ${a.wk.na?'해당 없음':a.wk.pct+'%'}`:a.status==='login'?(a.msg||'로그인이 필요해요 → [로그인] 후 창을 닫으면 자동으로 읽어요'):a.status==='error'?a.msg:a.status==='manual'?'수동 입력 값을 사용 중':''})}
+function sync(s){S=s;$('upd').innerHTML=S.update?`<div class="box" style="margin-bottom:14px;background:#eaf2ff;border-color:#cfe0ff"><b>새 버전 v${S.update.version} 이 나왔어요.</b> <button class="p" id="upb">받으러 가기</button></div>`:'';if(S.update)$('upb').onclick=()=>api.openUpdate();$('ver').textContent='현재 v'+(S.version||'');if(!$('ns').options.length)$('ns').innerHTML=Object.entries(S.services).map(([k,v])=>`<option value="${k}">${v.name}</option>`).join('');const n=S.accounts.map(a=>a.id+a.mode+a.service+(a.group||'')).join();if(n!==sig){sig=n;build()}status();
  $('tt').checked=S.settings.topTrigger;$('ct').checked=S.settings.clockTrigger;$('as').checked=S.settings.autoStart;if(document.activeElement!==$('iv'))$('iv').value=S.settings.intervalMin}
 api.getState().then(sync);api.onState(sync);
 $('add').onclick=()=>{api.add({service:$('ns').value,label:$('nl').value.trim()});$('nl').value=''};

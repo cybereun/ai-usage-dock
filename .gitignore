@@ -4,3 +4,4 @@ data/
 *.zip
 *.exe
 !src/bin/hidelaunch.exe
+.test-data/

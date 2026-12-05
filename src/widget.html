@@ -21,6 +21,7 @@ button:hover{background:#f0f3f9;color:#1f2430}
 .top::before{content:'';width:8px;height:8px;border-radius:50%;background:var(--c);flex:none}
 .name{font-weight:700;font-size:13.5px}
 .lab{font-size:11px;color:#9aa2b5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.models{font-size:10px;color:#7b849a;line-height:1.5;margin:-3px 0 8px;word-break:keep-all}
 .st{font-size:10px;padding:2px 7px;border-radius:99px;background:#e9edf5;color:#7b849a;white-space:nowrap}
 .st.login,.st.error{background:#fff2d9;color:#b7791f;cursor:pointer}
 .rings{display:flex;gap:6px;justify-content:space-around}
@@ -57,7 +58,7 @@ function render(){
     const sv=S.services[a.service]||{name:a.service,color:'#60a5fa'};
     const stTxt=a.loading?'<span class="spin">⟳</span> 읽는 중':a.status==='login'?'로그인 필요':a.status==='error'?'읽기 실패':a.status==='manual'?'수동':ago(a.updated);
     const stCls=a.loading?'':a.status;
-    return `<div class="card" style="--c:${sv.color}" data-id="${a.id}"><div class="top"><span class="name">${esc(sv.name)}</span><span class="lab">${esc(a.label)}</span><span class="st ${stCls}" data-act="${a.status==='login'||a.status==='error'?'login':''}" title="${esc(a.msg)}">${stTxt}</span></div><div class="rings">${mt(a.h5,sv.color,'5시간')}${mt(a.wk,sv.color,'주간')}</div></div>`}).join('');
+    return `<div class="card" style="--c:${sv.color}" data-id="${a.id}"><div class="top"><span class="name">${esc(sv.name)}</span><span class="lab">${esc(a.label)}</span><span class="st ${stCls}" data-act="${a.status==='login'||a.status==='error'?(a.mode==='cli'?'refresh':'login'):''}" title="${esc(a.msg).replace(/"/g,'&quot;')}">${stTxt}</span></div>${a.models?`<div class="models">${esc(a.models)}</div>`:''}<div class="rings">${mt(a.h5,sv.color,'5시간')}${mt(a.wk,sv.color,'주간')}</div></div>`}).join('');
   const t=S.accounts.map(a=>a.updated).filter(Boolean);$('ago').textContent=t.length?ago(Math.max(...t))+' 갱신':'';
   requestAnimationFrame(()=>api.size($('dock').offsetHeight+30));
 }
@@ -65,6 +66,6 @@ api.getState().then(s=>{S=s;render()});
 api.onState(s=>{S=s;render()});
 api.onVisibility(v=>{document.body.dataset.mode=v.mode;requestAnimationFrame(()=>document.body.classList.toggle('show',v.show))});
 $('rf').onclick=()=>api.refresh();$('gs').onclick=()=>api.openSettings();
-$('grid').onclick=e=>{const st=e.target.closest('[data-act=login]');if(st)api.login(st.closest('.card').dataset.id)};
+$('grid').onclick=e=>{const st=e.target.closest('[data-act]');if(!st)return;const id=st.closest('.card').dataset.id;if(st.dataset.act==='login')api.login(id);if(st.dataset.act==='refresh')api.refresh(id)};
 setInterval(render,30000);
 </script></body></html>
