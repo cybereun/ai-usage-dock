@@ -18,6 +18,17 @@ assert.equal(rows[0].console, 0, 'Primary CLI must not allocate a console window
 assert.equal(rows[1].desktop, rows[0].desktop, 'CLI subprocess must remain on the hidden desktop');
 console.log('Hidden launcher: GUI subsystem, no primary console, child and grandchild on private desktop: OK');
 
+const ptyOutput = execFileSync(launcher, ['--consoleless', probe], {windowsHide:true,encoding:'utf8',timeout:15000});
+const ptyRows = ptyOutput.trim().split(/\r?\n/).map(JSON.parse);
+assert.equal(ptyRows.length, 2);
+assert.notEqual(ptyRows[0].console, 0, 'CLI must inherit an existing pseudoconsole');
+assert.equal(ptyRows[0].visible, false);
+assert.equal(ptyRows[1].visible, false);
+assert.equal(ptyRows[0].console, ptyRows[1].console, 'Child must reuse the same non-displayable console');
+const allocation = JSON.parse(execFileSync(launcher, ['--consoleless', probe, 'allocation-check'], {windowsHide:true,encoding:'utf8',timeout:15000}));
+assert.equal(allocation.allocated, false, 'An already attached CLI must not allocate a new normal console');
+console.log('ConPTY: CLI and child share an invisible console; new console allocation prevented: OK');
+
 (async () => {
   const child = require('node:child_process').spawn(launcher, ['--usage-server', probe], {windowsHide:true});
   const pending = [];
@@ -38,9 +49,9 @@ console.log('Hidden launcher: GUI subsystem, no primary console, child and grand
       const fields = (await request()).split('\t');
       assert.equal(fields[0], '0');
       const result = JSON.parse(Buffer.from(fields[1], 'base64').toString('utf8'));
-      assert.match(result.desktop, /^aiud-/); assert.equal(result.console, 0);
+      assert.match(result.desktop, /^aiud-/); assert.notEqual(result.console, 0); assert.equal(result.visible, false);
       assert.equal(child.exitCode, null, 'The same worker must remain alive for the next reload');
     }
-    console.log('Persistent quota worker: two requests over the same process, no CLI console: OK');
+    console.log('Persistent quota worker: two requests over the same process, no displayable console: OK');
   } finally { clearTimeout(timer); child.stdin.end(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -1,6 +1,6 @@
 {
   "name": "ai-usage-dock",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "description": "Claude · Codex · Antigravity 사용량을 한눈에 보여주는 데스크톱 위젯",
   "main": "src/main.js",
   "scripts": {
@@ -31,7 +31,15 @@
     "asarUnpack": [
       "src/bin/*.exe"
     ],
-    "extraResources": [{"from":"node_modules/ws","to":"ws","filter":["**/*"]}],
+    "extraResources": [
+      {
+        "from": "node_modules/ws",
+        "to": "ws",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
     "win": {
       "icon": "src/icon.ico",
       "executableName": "AI 사용량",

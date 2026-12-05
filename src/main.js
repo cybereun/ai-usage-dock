@@ -198,7 +198,7 @@ function recoverProfileBrowser(id) {
   // 구버전에서 남은 브라우저는 새 포트로 열리지 않는다. 이 앱의 해당 프로필만 복구한다.
   const script = "$pattern = '--user-data-dir=\"?' + [regex]::Escape($env:AIUD_PROFILE) + '\"?(?=\\s|$)'; $count = 0; Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(chrome|msedge)\\.exe$' -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -match $pattern } | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; $count++ }; Write-Output $count";
   const args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
-  return new Promise(resolve => execFile(HL, ['powershell.exe', ...args],
+  return new Promise(resolve => execFile(HL, ['--consoleless', 'powershell.exe', ...args],
     { timeout: 15000, windowsHide: true, env: { ...process.env, AIUD_PROFILE: profileDir(id) } },
     (error, out) => resolve(!error && Number(out.trim()) > 0)));
 }
