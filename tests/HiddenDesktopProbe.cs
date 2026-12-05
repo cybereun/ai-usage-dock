@@ -16,7 +16,7 @@ class HiddenDesktopProbe {
         var name = new StringBuilder(256); int needed;
         if (!GetUserObjectInformation(GetThreadDesktop(GetCurrentThreadId()), 2, name, 512, out needed)) Environment.Exit(1);
         bool allocated = args.Length > 0 && args[0] == "allocation-check" && AllocConsole();
-        Console.WriteLine("{\"desktop\":\"" + name + "\",\"console\":" + GetConsoleWindow().ToInt64() + ",\"visible\":" + (IsWindowVisible(GetConsoleWindow()) ? "true" : "false") + ",\"allocated\":" + (allocated ? "true" : "false") + "}");
+        Console.WriteLine("{\"desktop\":\"" + name + "\",\"console\":" + GetConsoleWindow().ToInt64() + ",\"visible\":" + (IsWindowVisible(GetConsoleWindow()) ? "true" : "false") + ",\"updaterDisabled\":" + (Environment.GetEnvironmentVariable("AGY_CLI_DISABLE_AUTO_UPDATE") == "true" ? "true" : "false") + ",\"allocated\":" + (allocated ? "true" : "false") + "}");
         if (allocated) FreeConsole();
         if (args.Length == 0) {
             // A CLI can start another console application without explicitly hiding it.

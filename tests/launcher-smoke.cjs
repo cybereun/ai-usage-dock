@@ -30,7 +30,7 @@ assert.equal(allocation.allocated, false, 'An already attached CLI must not allo
 console.log('ConPTY: CLI and child share an invisible console; new console allocation prevented: OK');
 
 (async () => {
-  const child = require('node:child_process').spawn(launcher, ['--usage-server', probe], {windowsHide:true});
+  const child = require('node:child_process').spawn(launcher, ['--usage-server', probe], {windowsHide:true,env:{...process.env,AGY_CLI_DISABLE_AUTO_UPDATE:'true'}});
   const pending = [];
   let buffer = '';
   child.stdout.on('data', data => {
@@ -50,6 +50,7 @@ console.log('ConPTY: CLI and child share an invisible console; new console alloc
       assert.equal(fields[0], '0');
       const result = JSON.parse(Buffer.from(fields[1], 'base64').toString('utf8'));
       assert.match(result.desktop, /^aiud-/); assert.notEqual(result.console, 0); assert.equal(result.visible, false);
+      assert.equal(result.updaterDisabled, true, 'The CLI must receive the updater-disable setting through the native launcher');
       assert.equal(child.exitCode, null, 'The same worker must remain alive for the next reload');
     }
     console.log('Persistent quota worker: two requests over the same process, no displayable console: OK');

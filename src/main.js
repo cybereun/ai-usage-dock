@@ -142,7 +142,11 @@ function stopAgyWorker() {
 function runAgyCommand(command) {
   if (!hasHL) return Promise.reject(new Error(HIDDEN_REQUIRED));
   if (!agyWorker) {
-    const p = spawn(HL, ['--usage-server', fs.existsSync(AGY) ? AGY : 'agy'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    // 조회가 CLI 자체의 15분 주기 업데이트 프로세스를 실행하지 않도록 한다.
+    const p = spawn(HL, ['--usage-server', fs.existsSync(AGY) ? AGY : 'agy'], {
+      windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+    });
     const worker = { process: p, pending: null, buffer: '', fail(error) {
       if (this.pending) { clearTimeout(this.pending.timer); this.pending.reject(error); this.pending = null; }
     } };

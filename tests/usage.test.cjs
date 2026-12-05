@@ -164,8 +164,9 @@ function workerFixture(reply) {
   const stats = { starts: 0, commands: [] };
   return { stats, dependencies: { child_process: { ...require('node:child_process'),
     execFile() { throw new Error('Reload must use the persistent worker'); },
-    spawn(exe, args) {
+    spawn(exe, args, options) {
       stats.starts++; assert.equal(args[0], '--usage-server');
+      assert.equal(options.env?.AGY_CLI_DISABLE_AUTO_UPDATE, 'true', 'Quota reads must not launch the CLI auto-updater');
       const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
       stats.worker = p;
       p.unref = () => {}; p.kill = () => { process.nextTick(() => p.emit('exit', 0)); };
