@@ -28,10 +28,40 @@ let pinned = false, visible = false, mode = 'top', widgetH = 200, hideTimer = 0,
 const WIDTH = 760;
 
 const file = () => path.join(app.getPath('userData'), 'data.json');
-function load() {
-  try { const d = JSON.parse(fs.readFileSync(file(), 'utf8')); store = { accounts: d.accounts || [], settings: { ...DEFAULT_SETTINGS, ...d.settings } }; if (store.settings.intervalMin === 3) store.settings.intervalMin = 10; store.accounts.forEach(a => { a.loading = false; if (/^https:\/\/chatgpt\.com\/codex\/(?:cloud\/)?settings\/usage\/?$/.test(a.url)) a.url = SERVICES.codex.url; }); } catch {}
+const backupFile = () => file() + '.bak';
+let lastSaved = '';
+function readStore(p) {
+  const d = JSON.parse(fs.readFileSync(p, 'utf8'));
+  if (!d || !Array.isArray(d.accounts)) throw new Error('계정 목록이 없는 저장 파일: ' + path.basename(p));
+  return d;
 }
-function save() { try { fs.writeFileSync(file(), JSON.stringify(store, null, 1)); } catch {} }
+function load() {
+  let d = null;
+  for (const p of [file(), backupFile()]) {
+    try { d = readStore(p); if (p !== file()) logErr('data.json 을 읽지 못해 백업에서 계정을 복구했어요'); break; }
+    catch (e) {
+      if (e.code === 'ENOENT') continue;
+      logErr(e);
+      // 깨진 파일은 빈 목록으로 덮어쓰기 전에 따로 남겨 둔다
+      try { fs.copyFileSync(p, p + '.corrupt-' + Date.now()); } catch (e2) { logErr(e2); }
+    }
+  }
+  if (!d) return;
+  store = { accounts: d.accounts, settings: { ...DEFAULT_SETTINGS, ...d.settings } };
+  if (store.settings.intervalMin === 3) store.settings.intervalMin = 10;
+  store.accounts.forEach(a => { a.loading = false; if (/^https:\/\/chatgpt\.com\/codex\/(?:cloud\/)?settings\/usage\/?$/.test(a.url)) a.url = SERVICES.codex.url; });
+}
+// 임시 파일에 쓰고 디스크까지 내린 뒤(fsync) 이름을 바꾼다. 쓰는 도중 전원이 꺼져도 이전 파일이 온전히 남는다.
+function writeSafe(p, text) {
+  const tmp = p + '.tmp', fd = fs.openSync(tmp, 'w');
+  try { fs.writeFileSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, p);
+}
+function save() {
+  const text = JSON.stringify(store, (k, v) => k === 'loading' ? undefined : v, 1);
+  if (text === lastSaved) return;
+  try { writeSafe(file(), text); writeSafe(backupFile(), text); lastSaved = text; } catch (e) { logErr(e); }
+}
 function publish() {
   const payload = { accounts: store.accounts, settings: store.settings, services: SERVICES, update, version: app.getVersion() };
   for (const w of [widget, settingsWin]) if (w && !w.isDestroyed()) w.webContents.send('state', payload);
