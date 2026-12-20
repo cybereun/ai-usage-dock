@@ -282,6 +282,18 @@ async function readAccount(acc, recovered = false) {
   else { acc.status = 'error'; acc.msg = '사용량을 찾지 못했어요 (주소 확인 또는 수동 입력)'; }
 }
 let busy = new Set();
+// 사용자가 삭제한 계정의 로그인 폴더를 지운다. 지우기 전에 앱이 꺼지면 다음 실행에서 이어서 지우도록 목록에 남긴다.
+// 목록에 없는 폴더는 절대 지우지 않는다 (계정 파일이 손상됐을 때 로그인 정보를 되살릴 수 있어야 한다).
+async function removeProfile(id) {
+  const drop = () => { store.settings.deletedProfiles = (store.settings.deletedProfiles || []).filter(x => x !== id); save(); };
+  if (!/^[a-z0-9]+$/i.test(id) || store.accounts.some(a => a.id === id)) return drop();
+  while (busy.has(id)) await sleep(250);
+  try {
+    if (loginSessions.has(id)) await recoverProfileBrowser(id); // 열려 있는 로그인 창을 닫는다
+    await fs.promises.rm(profileDir(id), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    drop();
+  } catch (e) { logErr(e); }
+}
 async function refresh(id) {
   const list = store.accounts.filter(a => !id || a.id === id);
   await Promise.all(list.map(async a => {
@@ -297,6 +309,7 @@ async function openLogin(id) {
   const exe = browserExe(); if (!exe) return;
   loginSessions.set(id, true);
   while (busy.has(id)) await sleep(250);
+  if (!store.accounts.includes(acc)) { loginSessions.delete(id); return; }
   let port, p;
   try {
   port = await freePort();
@@ -446,7 +459,7 @@ let timer;
 function schedule() { clearInterval(timer); timer = setInterval(() => refresh(), Math.max(1, store.settings.intervalMin) * 60000); }
 
 app.whenReady().then(() => {
-  load(); createWidget(); setTimeout(cleanAllProfiles, 20000);
+  load(); createWidget(); for (const id of [...(store.settings.deletedProfiles || [])]) removeProfile(id); setTimeout(cleanAllProfiles, 20000);
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'icon.png')).resize({ width: 32, height: 32 })); tray.setToolTip('AI 사용량');
   const menu = () => Menu.buildFromTemplate([
     { label: '지금 보기 (Ctrl+Alt+U)', click: () => togglePin() },
@@ -499,7 +512,7 @@ ipcMain.on('add', (_, { service, label }) => {
   publish(); if (s.mode === 'auto') refresh(store.accounts[store.accounts.length - 1].id);
 });
 ipcMain.on('update', (_, { id, patch }) => { const a = store.accounts.find(x => x.id === id); if (a) { Object.assign(a, patch); if (a.mode === 'manual') { a.status = 'manual'; a.updated = Date.now(); } publish(); if (a.mode === 'cli' && (patch.mode || patch.group)) refresh(a.id); } });
-ipcMain.on('remove', (_, id) => { const a = store.accounts.find(x => x.id === id); if (a && a.service === 'antigravity' && a.mode === 'cli') (store.settings.ignoredGroups ||= []).push(a.group || 'Gemini Models'); store.accounts = store.accounts.filter(a => a.id !== id); publish(); });
+ipcMain.on('remove', (_, id) => { const a = store.accounts.find(x => x.id === id); if (a && a.service === 'antigravity' && a.mode === 'cli') (store.settings.ignoredGroups ||= []).push(a.group || 'Gemini Models'); if (a && a.mode !== 'cli') (store.settings.deletedProfiles ||= []).push(id); store.accounts = store.accounts.filter(a => a.id !== id); publish(); if (a && a.mode !== 'cli') removeProfile(id); });
 ipcMain.on('move', (_, { id, dir }) => { const i = store.accounts.findIndex(a => a.id === id), j = i + dir; if (i < 0 || j < 0 || j >= store.accounts.length) return; [store.accounts[i], store.accounts[j]] = [store.accounts[j], store.accounts[i]]; publish(); });
 ipcMain.on('settings', (_, patch) => {
   Object.assign(store.settings, patch);

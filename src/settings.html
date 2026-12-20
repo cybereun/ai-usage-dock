@@ -60,7 +60,7 @@ $('list').onchange=e=>{const el=e.target,id=el.closest('.acc').dataset.id,k=el.d
  if(k==='mode'||k==='label'||k==='url'||k==='group')api.update(id,{[k]:el.value});
  else{const p=n=>Math.max(0,Math.min(100,+n||0));const patch={h5:{...a.h5},wk:{...a.wk}};
   if(k==='h5')patch.h5.pct=p(el.value);if(k==='h5r')patch.h5.reset=el.value;if(k==='wk')patch.wk.pct=p(el.value);if(k==='wkr')patch.wk.reset=el.value;api.update(id,patch)}};
-$('list').onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;const id=b.closest('.acc').dataset.id;({login:()=>api.login(id),rf:()=>api.refresh(id),up:()=>api.move(id,-1),dn:()=>api.move(id,1),rm:()=>confirm('이 계정을 삭제할까요?')&&api.remove(id)})[b.dataset.a]()};
+$('list').onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;const id=b.closest('.acc').dataset.id;({login:()=>api.login(id),rf:()=>api.refresh(id),up:()=>api.move(id,-1),dn:()=>api.move(id,1),rm:()=>confirm('이 계정을 삭제할까요?\n저장된 로그인 정보도 함께 지워집니다.')&&api.remove(id)})[b.dataset.a]()};
 $('tt').onchange=()=>api.setSettings({topTrigger:$('tt').checked});$('ct').onchange=()=>api.setSettings({clockTrigger:$('ct').checked});
 $('chk').onclick=()=>{api.checkUpdate();$('chk').textContent='확인 중…';setTimeout(()=>$('chk').textContent=S.update?'새 버전이 있어요':'최신 버전이에요',2500)};
 $('as').onchange=()=>api.setSettings({autoStart:$('as').checked});$('iv').onchange=()=>api.setSettings({intervalMin:Math.max(1,+$('iv').value||3)});
